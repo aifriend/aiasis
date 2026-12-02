@@ -35,8 +35,9 @@ class Loop2DebugFlagsTests(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertEqual(result.transcript_sent_to_llm, "")
-        self.assertEqual(result.spoken_text, "")
-        self.assertTrue(result.llm_response)
+        self.assertEqual(result.spoken_text, result.llm_response)
+        self.assertEqual(result.raw_llm_response, "Confirm owner and deadline.")
+        self.assertEqual(result.outcome, "spoken")
 
 
 if __name__ == "__main__":

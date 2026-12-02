@@ -22,7 +22,10 @@ src/
 ├── loop2.py         # LLM call + TTS playback + abort mechanism
 └── config.py        # API keys (from env vars), device settings, trigger interval
 prompts/
-└── v1.txt           # Meeting coaching system prompt (versioned: v1, v2, etc.)
+├── v1.txt           # Meeting coaching
+├── v2.txt           # Original English coaching control
+├── v3.txt           # Interview practice
+└── v4.txt           # English coaching with application-owned practice state
 logs/                # Session logs with whisper ratings (gitignored)
 ```
 
@@ -67,7 +70,7 @@ If AirPods mic quality is poor (SCO codec), use Mac built-in mic for input and A
 
 ## System Prompt
 
-The meeting coaching prompt lives in `prompts/v1.txt` (and v2, v3, etc.). The script loads the prompt file specified by `--prompt` arg (default: latest version).
+Prompt selection is mode-aware: English uses `prompts/v4.txt`, interview uses `prompts/v3.txt`, and meeting coaching uses `prompts/v1.txt`. Override with `--mode` and, when needed, `--prompt`. Do not infer orchestration from the prompt filename.
 
 **Prompt rules** (from blueprint section 5):
 - Output must be speakable in <15 seconds
@@ -75,16 +78,18 @@ The meeting coaching prompt lives in `prompts/v1.txt` (and v2, v3, etc.). The sc
 - No preamble, no pleasantries
 - Never repeat information from a previous whisper
 - Never interrupt with trivial observations
+- English practice uses application-owned challenge/feedback/assessment state and `ADVANCE:`/`RETRY:` assessment directives; directives are removed before TTS
 
 ## Session Logging
 
-Every session produces a log file in `logs/` with:
-- Session start/end timestamps
-- Prompt version used
-- Each whisper: timestamp, trigger type (timer/manual), transcript chunk sent, LLM response, TTS duration, user rating (1-5)
-- Abort events (x key)
+Every started session produces a log file in `logs/` with:
+- Immediate lifecycle and provider-stage events, including sessions with no whispers
+- Prompt version, coaching mode, and session/whisper IDs
+- Each result: explicit outcome, raw LLM response, spoken text, stage timings, and user rating (1-5)
+- Abort events only when playback was active
+- Full transcript payloads only in debug mode
 
-Format: JSON lines (`logs/session-YYYY-MM-DD-HHMMSS.jsonl`)
+Format: JSON lines (`logs/session-YYYY-MM-DD-HHMMSS-<id>.jsonl`)
 
 ## Keyboard Controls
 
@@ -93,14 +98,17 @@ Format: JSON lines (`logs/session-YYYY-MM-DD-HHMMSS.jsonl`)
 | `s` | Start session |
 | `q` | Stop session and quit |
 | `space` | Manual trigger (send buffer to LLM now) |
-| `x` | Abort current TTS playback |
+| `n` | Cancel the current practice operation and start a new challenge |
+| `x` | Abort active TTS playback |
 | `1-5` | Rate the last whisper (after it finishes playing) |
-| `p` | Pause/resume listening |
+| `p` | Pause/resume listening independently of automatic whisper pauses |
 
 ## Testing
 
-- **No unit test framework for PoC**. Testing is manual with real conversations.
-- Minimum valid test session: 20 minutes of conversation.
+- Use built-in `unittest` for deterministic regressions; mock provider APIs and playback.
+- Run `python -m unittest discover -s src -p 'test_*.py' -v` after each change batch.
+- Real API, microphone, AirPods, and long-session checks remain mandatory and cannot be inferred from unit tests.
+- Minimum valid product test session: 20 minutes of conversation.
 - Minimum sessions before evaluation: 3 across 2+ contexts.
 - See `docs/aiasis-poc.md` sections "Pre-Code Validation" and "PoC Evaluation" for full test protocol.
 
@@ -117,7 +125,10 @@ python -m sounddevice
 python src/main.py
 
 # Run with specific devices and prompt
-python src/main.py --input-device 2 --output-device 4 --prompt prompts/v2.txt
+python src/main.py --input-device 2 --output-device 4 --mode english --prompt prompts/v4.txt
+
+# Run automated tests
+python -m unittest discover -s src -p 'test_*.py' -v
 
 # Run with custom trigger interval (minutes)
 python src/main.py --interval 5

@@ -3,7 +3,8 @@
 import asyncio
 import json
 import time
-from dataclasses import dataclass, field
+import uuid
+from dataclasses import dataclass
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
@@ -22,22 +23,31 @@ from config import Config
 
 @dataclass
 class WhisperResult:
+    whisper_id: str = ""
     timestamp: str = ""
-    trigger_type: str = ""            # "manual" | "timer"
+    trigger_type: str = ""            # "challenge" | "manual" | "timer"
+    outcome: str = ""                 # "spoken" | "aborted" | "no_observation" | "error" | "cancelled"
     transcript_chunk_length: int = 0
     transcript_sent_to_llm: str = ""
+    raw_llm_response: str = ""
     llm_response: str = ""
     spoken_text: str = ""
+    llm_duration_ms: int = 0
+    tts_synthesis_duration_ms: int = 0
+    trigger_to_playback_ms: int | None = None
     tts_duration_ms: int = 0
     user_rating: int | None = None
     aborted: bool = False
     prompt_version: str = ""
+    practice_advance: bool | None = None
+    error: str = ""
 
 
 # ── Module state ─────────────────────────────────────────────────────────────
 
 _playing = asyncio.Event()  # set when playback is active
 _abort_requested = False
+_fallback_process: asyncio.subprocess.Process | None = None
 
 
 # ── LLM call (provider-agnostic) ─────────────────────────────────────────────
@@ -157,14 +167,29 @@ async def _synthesize_tts(text: str, config: Config) -> tuple[np.ndarray, int]:
     return samples, audio.frame_rate
 
 
-async def _fallback_tts(text: str) -> None:
-    """Fallback: macOS `say` command (no device selection, blocking)."""
-    proc = await asyncio.create_subprocess_exec(
-        "say", "-r", "180", text,
-        stdout=asyncio.subprocess.DEVNULL,
-        stderr=asyncio.subprocess.DEVNULL,
-    )
-    await proc.wait()
+async def _fallback_tts(text: str) -> tuple[bool, float]:
+    """Run macOS `say`; return (aborted, elapsed_ms). No output-device selection."""
+    global _fallback_process, _abort_requested
+
+    _playing.set()
+    _abort_requested = False
+    started = time.monotonic()
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "say", "-r", "180", text,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        _fallback_process = proc
+        if _abort_requested and proc.returncode is None:
+            proc.terminate()
+        await proc.wait()
+        return _abort_requested, (time.monotonic() - started) * 1000
+    finally:
+        if _fallback_process is not None and _fallback_process.returncode is None:
+            _fallback_process.terminate()
+        _fallback_process = None
+        _playing.clear()
 
 
 def _compress_coaching_text(text: str, max_words: int) -> str:
@@ -225,26 +250,24 @@ async def _play_audio(
 
     _playing.set()
     _abort_requested = False
-
     duration_ms = len(samples) / sample_rate * 1000
-    sd.play(samples, samplerate=sample_rate, device=config.output_device, blocking=False)
-
     start = time.monotonic()
 
-    # Poll for completion or abort
-    while sd.get_stream().active and not _abort_requested:
-        await asyncio.sleep(0.1)
+    try:
+        sd.play(samples, samplerate=sample_rate, device=config.output_device, blocking=False)
+        while sd.get_stream().active and not _abort_requested:
+            await asyncio.sleep(0.1)
 
-    if _abort_requested:
-        sd.stop()
-        elapsed = (time.monotonic() - start) * 1000
-        print("  ⏹ Playback aborted")
+        if _abort_requested:
+            sd.stop()
+            elapsed = (time.monotonic() - start) * 1000
+            print("  ⏹ Playback aborted")
+            return elapsed
+
+        sd.wait()
+        return duration_ms
+    finally:
         _playing.clear()
-        return elapsed
-
-    sd.wait()
-    _playing.clear()
-    return duration_ms
 
 
 # ── Public interface ─────────────────────────────────────────────────────────
@@ -255,16 +278,24 @@ async def trigger_whisper(
     previous_whispers: list[str],
     trigger_type: str = "manual",
     on_playback_event: Callable[[str, dict], None] | None = None,
+    on_stage_event: Callable[[str, dict], None] | None = None,
+    whisper_id: str | None = None,
+    practice_step: str | None = None,
+    current_challenge: str = "",
 ) -> WhisperResult:
-    """Full Loop 2 pipeline: buffer → LLM → TTS → playback. Returns result."""
-
+    """Full Loop 2 pipeline with staged metrics and an explicit outcome."""
     result = WhisperResult(
+        whisper_id=whisper_id or uuid.uuid4().hex,
         timestamp=datetime.now().isoformat(),
         trigger_type=trigger_type,
         prompt_version=Path(config.prompt_file).stem,
     )
+    trigger_started = time.monotonic()
 
-    # 1. Build transcript text from buffer
+    def emit_stage(event: str, details: dict | None = None) -> None:
+        if on_stage_event:
+            on_stage_event(event, details or {})
+
     transcript_text = "\n".join(
         f"[{e['timestamp']}] {e['text']}" for e in transcript_buffer
     )
@@ -272,68 +303,121 @@ async def trigger_whisper(
     if config.debug_logs:
         result.transcript_sent_to_llm = transcript_text
 
-    # 2. Load system prompt
     try:
         system_prompt = Path(config.prompt_file).read_text(encoding="utf-8")
     except Exception as e:
         print(f"  ✖ Cannot read prompt file: {e}")
+        result.outcome = "error"
+        result.error = f"Prompt read failed: {e}"
+        emit_stage("prompt_read_failed", {"error": result.error})
         return result
 
-    # 3. Build user message
-    user_message = json.dumps({
+    user_payload = {
         "transcript": transcript_text,
         "previous_whispers": previous_whispers,
-    })
+    }
+    if practice_step is not None:
+        user_payload["practice_step"] = practice_step
+        user_payload["current_challenge"] = current_challenge
+    user_message = json.dumps(user_payload)
 
-    # 4. Call LLM
     print("  🧠 Calling LLM...")
+    emit_stage("llm_started", {"provider": config.llm_provider, "model": config.llm_model})
+    llm_started = time.monotonic()
     try:
-        llm_response = await _call_llm(system_prompt, user_message, config)
+        llm_response = await asyncio.wait_for(
+            _call_llm(system_prompt, user_message, config),
+            timeout=config.llm_timeout_sec,
+        )
+        result.llm_duration_ms = int((time.monotonic() - llm_started) * 1000)
+        emit_stage("llm_finished", {"duration_ms": result.llm_duration_ms})
     except Exception as e:
-        print(f"  ✖ LLM error: {e}")
-        result.llm_response = f"[ERROR] {e}"
+        result.llm_duration_ms = int((time.monotonic() - llm_started) * 1000)
+        print(f"  ✖ LLM error: {type(e).__name__}: {e}")
+        result.outcome = "error"
+        result.error = f"LLM failed: {type(e).__name__}: {e}"
+        result.llm_response = f"[ERROR] {type(e).__name__}: {e}"
+        emit_stage("llm_failed", {
+            "duration_ms": result.llm_duration_ms,
+            "error": result.error,
+        })
         return result
 
-    result.llm_response = llm_response
-    compressed = _compress_coaching_text(llm_response, config.coaching_max_words)
-    if compressed and compressed != llm_response:
+    result.raw_llm_response = llm_response
+    if not llm_response or not llm_response.strip():
+        result.outcome = "error"
+        result.error = "LLM returned an empty response"
+        emit_stage("llm_failed", {"error": result.error})
+        return result
+
+    response_text = llm_response.strip()
+    if practice_step == "assessment":
+        if response_text.startswith("ADVANCE:"):
+            result.practice_advance = True
+            response_text = response_text.removeprefix("ADVANCE:").strip()
+        elif response_text.startswith("RETRY:"):
+            result.practice_advance = False
+            response_text = response_text.removeprefix("RETRY:").strip()
+        elif response_text.startswith(("Good. Now:", "Good. Next question:")):
+            result.practice_advance = True
+
+    result.llm_response = response_text
+    if response_text == config.no_observation_text:
+        result.outcome = "no_observation"
+        print("  — No notable observations, skipping TTS")
+        emit_stage("tts_skipped", {"reason": "no_observation"})
+        return result
+
+    compressed = _compress_coaching_text(response_text, config.coaching_max_words)
+    if compressed and compressed != response_text:
         print(
-            f"  ✂ Compressed coaching from {len(llm_response.split())} to "
+            f"  ✂ Compressed coaching from {len(response_text.split())} to "
             f"{len(compressed.split())} words"
         )
-    result.llm_response = compressed or llm_response
-    if config.debug_logs:
-        result.spoken_text = result.llm_response
+    result.llm_response = compressed or response_text
     print(f"  💬 {result.llm_response}")
 
-    # 5. Skip TTS if nothing notable
-    if result.llm_response.strip() == config.no_observation_text:
-        print("  — No notable observations, skipping TTS")
-        return result
-
-    # 6. Synthesize & play TTS
     print("  🔊 Synthesizing speech...")
+    emit_stage("tts_started", {"engine": "edge_tts"})
+    tts_started = time.monotonic()
     try:
-        samples, sample_rate = await _synthesize_tts(result.llm_response, config)
+        samples, sample_rate = await asyncio.wait_for(
+            _synthesize_tts(result.llm_response, config),
+            timeout=config.tts_timeout_sec,
+        )
+        result.tts_synthesis_duration_ms = int((time.monotonic() - tts_started) * 1000)
+        emit_stage("tts_finished", {
+            "engine": "edge_tts",
+            "duration_ms": result.tts_synthesis_duration_ms,
+        })
+        result.spoken_text = result.llm_response
+        result.trigger_to_playback_ms = int((time.monotonic() - trigger_started) * 1000)
         if on_playback_event:
             on_playback_event("coaching_voice_started", {
                 "trigger_type": trigger_type,
                 "char_count": len(result.llm_response),
+                "engine": "edge_tts",
             })
         print("  🔈 COACHING_VOICE_STARTED")
         duration = await _play_audio(samples, sample_rate, config)
         result.tts_duration_ms = int(duration)
         result.aborted = _abort_requested
+        result.outcome = "aborted" if result.aborted else "spoken"
         if on_playback_event:
             on_playback_event("coaching_voice_finished", {
                 "trigger_type": trigger_type,
                 "duration_ms": int(duration),
                 "aborted": result.aborted,
+                "engine": "edge_tts",
             })
         print(f"  🔇 COACHING_VOICE_FINISHED (aborted={result.aborted})")
     except Exception as e:
+        result.tts_synthesis_duration_ms = int((time.monotonic() - tts_started) * 1000)
+        emit_stage("tts_failed", {"engine": "edge_tts", "error": str(e)})
         print(f"  ⚠ TTS error, trying fallback: {e}")
         try:
+            result.spoken_text = result.llm_response
+            result.trigger_to_playback_ms = int((time.monotonic() - trigger_started) * 1000)
             if on_playback_event:
                 on_playback_event("coaching_voice_started", {
                     "trigger_type": trigger_type,
@@ -341,28 +425,41 @@ async def trigger_whisper(
                     "engine": "fallback_say",
                 })
             print("  🔈 COACHING_VOICE_STARTED (fallback_say)")
-            await _fallback_tts(result.llm_response)
-            result.tts_duration_ms = 0  # unknown duration with `say`
+            aborted, duration = await asyncio.wait_for(
+                _fallback_tts(result.llm_response),
+                timeout=config.tts_timeout_sec,
+            )
+            result.aborted = aborted
+            result.outcome = "aborted" if aborted else "spoken"
+            result.tts_duration_ms = int(duration)
             if on_playback_event:
                 on_playback_event("coaching_voice_finished", {
                     "trigger_type": trigger_type,
-                    "duration_ms": 0,
-                    "aborted": False,
+                    "duration_ms": int(duration),
+                    "aborted": aborted,
                     "engine": "fallback_say",
                 })
-            print("  🔇 COACHING_VOICE_FINISHED (fallback_say)")
+            print(f"  🔇 COACHING_VOICE_FINISHED (fallback_say, aborted={aborted})")
         except Exception as e2:
             print(f"  ✖ Fallback TTS also failed: {e2}")
+            result.outcome = "error"
+            result.error = f"TTS failed: {e}; fallback failed: {e2}"
+            result.spoken_text = ""
+            result.trigger_to_playback_ms = None
+            emit_stage("tts_failed", {"engine": "fallback_say", "error": str(e2)})
 
     return result
 
 
 def abort_playback() -> None:
-    """Abort current TTS playback immediately."""
+    """Abort active sounddevice or fallback playback immediately."""
     global _abort_requested
-    if _playing.is_set():
-        _abort_requested = True
-        sd.stop()
+    if not _playing.is_set():
+        return
+    _abort_requested = True
+    sd.stop()
+    if _fallback_process is not None and _fallback_process.returncode is None:
+        _fallback_process.terminate()
 
 
 def is_playing() -> bool:
