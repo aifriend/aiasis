@@ -21,7 +21,7 @@ class _OpenWs:
     async def recv(self):
         # Stop the receive loop after the reconnect has delivered one message.
         loop1._running = False
-        return '{"event": "Update", "transcript": "hello after reconnect"}'
+        return '{"event": "EndOfTurn", "transcript": "hello after reconnect"}'
 
 
 class Loop1ReconnectTests(unittest.IsolatedAsyncioTestCase):

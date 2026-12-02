@@ -10,8 +10,12 @@ import types
 
 try:
     import sounddevice  # noqa: F401
-except Exception:  # PortAudioError / OSError when no audio backend exists
+except Exception:
     stub = types.ModuleType("sounddevice")
     stub.InputStream = type("InputStream", (), {})
     stub.query_devices = lambda *a, **k: []
+    stub.play = lambda *a, **k: None
+    stub.stop = lambda *a, **k: None
+    stub.wait = lambda *a, **k: None
+    stub.get_stream = lambda: types.SimpleNamespace(active=False)
     sys.modules["sounddevice"] = stub

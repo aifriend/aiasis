@@ -1,14 +1,11 @@
 """Configuration: CLI args, env vars, JSON config, constants, startup checks."""
 
 import argparse
-import glob
 import json
 import os
-import re
 import shutil
-import ssl
 import sys
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass
 from pathlib import Path
 
 # ── Load .env file (must run before any os.environ reads) ─────────────────────
@@ -47,6 +44,12 @@ TTS_VOLUME = "-15%"
 TTS_PITCH = "+0Hz"
 
 NO_OBSERVATION = "No notable observations."
+COACHING_MODES = ("english", "interview", "meeting")
+DEFAULT_PROMPT_BY_MODE = {
+    "english": "prompts/v4.txt",
+    "interview": "prompts/v3.txt",
+    "meeting": "prompts/v1.txt",
+}
 
 
 # ── Config dataclass ─────────────────────────────────────────────────────────
@@ -62,6 +65,7 @@ class Config:
     vad_chunk_size: int = VAD_CHUNK_SIZE
     vad_threshold: float = VAD_THRESHOLD
     audio_queue_max: int = 200
+    silence_padding_sec: float = 6.0
 
     # LLM — provider-agnostic
     llm_provider: str = ""
@@ -71,6 +75,7 @@ class Config:
     llm_api_version: str | None = None  # required for azure provider
     temperature: float = 0.7
     max_tokens: int = 300
+    llm_timeout_sec: float = 60
 
     # Deepgram STT
     deepgram_api_key: str = ""
@@ -80,6 +85,7 @@ class Config:
     connection_timeout: int = 15
 
     # Session
+    coaching_mode: str = "english"
     prompt_file: str = ""
     trigger_interval_min: float = DEFAULT_INTERVAL_MIN
     coaching_max_words: int = DEFAULT_COACHING_MAX_WORDS
@@ -94,6 +100,7 @@ class Config:
     tts_rate: str = TTS_RATE
     tts_volume: str = TTS_VOLUME
     tts_pitch: str = TTS_PITCH
+    tts_timeout_sec: float = 45
 
 
 # ── JSON config I/O ─────────────────────────────────────────────────────────
@@ -138,6 +145,7 @@ def config_to_json(config: Config) -> dict:
             "vad_chunk_size": config.vad_chunk_size,
             "vad_threshold": config.vad_threshold,
             "audio_queue_max": config.audio_queue_max,
+            "silence_padding_sec": config.silence_padding_sec,
         },
         "llm": {
             "provider": config.llm_provider,
@@ -146,6 +154,7 @@ def config_to_json(config: Config) -> dict:
             "api_version": config.llm_api_version,
             "temperature": config.temperature,
             "max_tokens": config.max_tokens,
+            "llm_timeout_sec": config.llm_timeout_sec,
         },
         "stt": {
             "deepgram_model": config.deepgram_model,
@@ -158,8 +167,10 @@ def config_to_json(config: Config) -> dict:
             "rate": config.tts_rate,
             "volume": config.tts_volume,
             "pitch": config.tts_pitch,
+            "tts_timeout_sec": config.tts_timeout_sec,
         },
         "session": {
+            "coaching_mode": config.coaching_mode,
             "trigger_interval_min": config.trigger_interval_min,
             "coaching_max_words": config.coaching_max_words,
             "buffer_max_age_min": config.buffer_max_age_min,
@@ -211,20 +222,6 @@ def _json_val(json_cfg: dict, config_field: str, default):
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
-def _find_latest_prompt() -> str:
-    """Glob prompts/v*.txt and return the highest-versioned file path."""
-    pattern = str(Path("prompts") / "v*.txt")
-    files = glob.glob(pattern)
-    if not files:
-        _die("No prompt files found in prompts/v*.txt")
-
-    def version_key(path: str) -> int:
-        match = re.search(r"v(\d+)\.txt$", path)
-        return int(match.group(1)) if match else 0
-
-    return sorted(files, key=version_key)[-1]
-
-
 def _die(msg: str) -> None:
     print(f"\n✖ {msg}", file=sys.stderr)
     sys.exit(1)
@@ -265,8 +262,10 @@ def parse_config() -> Config:
                         help="Audio input device index (default: system default)")
     parser.add_argument("--output-device", type=int, default=None,
                         help="Audio output device index (default: system default)")
+    parser.add_argument("--mode", choices=COACHING_MODES, default=None,
+                        help="Coaching mode (default: english)")
     parser.add_argument("--prompt", type=str, default=None,
-                        help="Path to system prompt file (default: latest prompts/vN.txt)")
+                        help="Path to system prompt file (default: selected mode's prompt)")
     parser.add_argument("--interval", type=float, default=None,
                         help=f"Auto-trigger interval in minutes (default: {DEFAULT_INTERVAL_MIN})")
     parser.add_argument("--max-words", type=int, default=None,
@@ -319,10 +318,19 @@ def parse_config() -> Config:
         if not llm_api_version:
             _die("LLM_API_VERSION is required for azure provider (e.g. 2025-04-01-preview)")
 
-    # ── Prompt file: CLI > JSON > auto-detect ────────────────────────────
-    prompt_file = (args.prompt
-                   or _json_val(json_cfg, "prompt_file", None)
-                   or _find_latest_prompt())
+    coaching_mode = (
+        args.mode
+        or _json_val(json_cfg, "coaching_mode", None)
+        or "english"
+    )
+    if coaching_mode not in COACHING_MODES:
+        _die(f"Unknown coaching mode '{coaching_mode}'. Supported: {', '.join(COACHING_MODES)}")
+
+    prompt_file = (
+        args.prompt
+        or _json_val(json_cfg, "prompt_file", None)
+        or DEFAULT_PROMPT_BY_MODE[coaching_mode]
+    )
     if not Path(prompt_file).is_file():
         _die(f"Prompt file not found: {prompt_file}")
 
@@ -347,6 +355,7 @@ def parse_config() -> Config:
         vad_chunk_size=_json_val(json_cfg, "vad_chunk_size", VAD_CHUNK_SIZE),
         vad_threshold=_json_val(json_cfg, "vad_threshold", VAD_THRESHOLD),
         audio_queue_max=_json_val(json_cfg, "audio_queue_max", 200),
+        silence_padding_sec=_json_val(json_cfg, "silence_padding_sec", 6.0),
         llm_provider=llm_provider,
         llm_api_key=llm_api_key,
         llm_model=llm_model,
@@ -354,11 +363,13 @@ def parse_config() -> Config:
         llm_api_version=llm_api_version,
         temperature=_json_val(json_cfg, "temperature", 0.7),
         max_tokens=_json_val(json_cfg, "max_tokens", 300),
+        llm_timeout_sec=_json_val(json_cfg, "llm_timeout_sec", 60),
         deepgram_api_key=deepgram_key,
         deepgram_model=_json_val(json_cfg, "deepgram_model", "flux-general-en"),
         eot_threshold=_json_val(json_cfg, "eot_threshold", 0.7),
         connection_retries=_json_val(json_cfg, "connection_retries", 3),
         connection_timeout=_json_val(json_cfg, "connection_timeout", 15),
+        coaching_mode=coaching_mode,
         prompt_file=prompt_file,
         trigger_interval_min=interval,
         coaching_max_words=max_words,
@@ -371,6 +382,7 @@ def parse_config() -> Config:
         tts_rate=_json_val(json_cfg, "tts_rate", TTS_RATE),
         tts_volume=_json_val(json_cfg, "tts_volume", TTS_VOLUME),
         tts_pitch=_json_val(json_cfg, "tts_pitch", TTS_PITCH),
+        tts_timeout_sec=_json_val(json_cfg, "tts_timeout_sec", 45),
     )
 
     return config
@@ -384,6 +396,7 @@ def print_config(config: Config) -> None:
     print("║         AIASIS PoC — Mac-First           ║")
     print("╚══════════════════════════════════════════╝\n")
 
+    print(f"  Mode:         {config.coaching_mode}")
     print(f"  Prompt:       {config.prompt_file}")
     print(f"  LLM:          {config.llm_provider} / {config.llm_model}")
     if config.llm_base_url:
@@ -395,8 +408,8 @@ def print_config(config: Config) -> None:
     print(f"  Debug logs:   {config.debug_logs}")
     print(f"  TTS voice:    {config.tts_voice}")
     print(f"  VAD threshold:{config.vad_threshold}")
-    print(f"  Input device:  {config.input_device or 'system default'}")
-    print(f"  Output device: {config.output_device or 'system default'}")
+    print(f"  Input device:  {config.input_device if config.input_device is not None else 'system default'}")
+    print(f"  Output device: {config.output_device if config.output_device is not None else 'system default'}")
 
     if CONFIG_JSON_PATH.is_file():
         print(f"  Config file:  {CONFIG_JSON_PATH}")

@@ -30,6 +30,7 @@
     "pitch": "+0Hz"
   },
   "session": {
+    "coaching_mode": "english",
     "trigger_interval_min": 5,
     "coaching_max_words": 80,
     "buffer_max_age_min": 15,
@@ -39,6 +40,6 @@
     "debug_logs": false
   },
   "prompt": {
-    "file": "prompts/v2.txt"
+    "file": "prompts/v4.txt"
   }
 }

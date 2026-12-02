@@ -81,6 +81,11 @@ def _parse_device_choice(choice: str) -> int | None:
         return None
 
 
+def _preset_load_error(message: str, output_count: int) -> list:
+    """Return no-op updates for every component plus one status message."""
+    return [gr.update()] * (output_count - 1) + [message]
+
+
 def _device_to_choice(device_id: int | None, device_list: list[str]) -> str:
     """Convert device index to dropdown choice string."""
     if device_id is None:
@@ -310,6 +315,12 @@ def build_session_tab():
     """Session behavior settings tab."""
     gr.Markdown("### Session Behavior")
 
+    coaching_mode = gr.Dropdown(
+        choices=["english", "interview", "meeting"],
+        value="english",
+        label="Coaching Mode",
+        info="Determines session orchestration independently of the prompt file",
+    )
     trigger_interval = gr.Number(
         value=10, label="Trigger Interval (minutes)",
         info="Auto-trigger whisper after this much speech time",
@@ -341,10 +352,10 @@ def build_session_tab():
     )
     debug_toggle = gr.Checkbox(
         value=False, label="Debug Logs",
-        info="Log full transcripts and event timeline to session files",
+        info="Include full transcript payloads in session logs",
     )
 
-    return (trigger_interval, max_words, buffer_age, timer_interval,
+    return (coaching_mode, trigger_interval, max_words, buffer_age, timer_interval,
             tail_entries, no_obs_text, debug_toggle)
 
 
@@ -561,7 +572,8 @@ def create_app() -> gr.Blocks:
 
             # ── Session Tab ──────────────────────────────────────────────
             with gr.Tab("⚙ Session"):
-                (controls["trigger_interval_min"], controls["coaching_max_words"],
+                (controls["coaching_mode"], controls["trigger_interval_min"],
+                 controls["coaching_max_words"],
                  controls["buffer_max_age_min"], controls["timer_check_interval_sec"],
                  controls["tail_context_entries"], controls["no_observation_text"],
                  controls["debug_logs"],
@@ -585,17 +597,17 @@ def create_app() -> gr.Blocks:
 
         def load_preset(preset_name):
             if not preset_name:
-                return [gr.update()] * 18 + ["No preset selected"]
+                return _preset_load_error("No preset selected", len(load_outputs))
 
             path = PRESETS_DIR / f"{preset_name}.json"
             if not path.is_file():
-                return [gr.update()] * 18 + [f"Preset file not found: {path}"]
+                return _preset_load_error(f"Preset file not found: {path}", len(load_outputs))
 
             try:
                 with open(path, encoding="utf-8") as f:
                     data = json.load(f)
             except Exception as e:
-                return [gr.update()] * 18 + [f"Error loading preset: {e}"]
+                return _preset_load_error(f"Error loading preset: {e}", len(load_outputs))
 
             # Flatten
             flat = {}
@@ -647,6 +659,7 @@ def create_app() -> gr.Blocks:
                 flat.get("volume", "-15%"),
                 flat.get("pitch", "+0Hz"),
                 # Session
+                flat.get("coaching_mode", "english"),
                 flat.get("trigger_interval_min", 10),
                 flat.get("coaching_max_words", 80),
                 flat.get("buffer_max_age_min", 15),
@@ -676,6 +689,7 @@ def create_app() -> gr.Blocks:
             controls["voice"], controls["rate"],
             controls["volume"], controls["pitch"],
             # Session
+            controls["coaching_mode"],
             controls["trigger_interval_min"], controls["coaching_max_words"],
             controls["buffer_max_age_min"], controls["timer_check_interval_sec"],
             controls["tail_context_entries"], controls["no_observation_text"],
@@ -700,6 +714,7 @@ def create_app() -> gr.Blocks:
             controls["connection_retries"], controls["connection_timeout"],
             controls["voice"], controls["rate"],
             controls["volume"], controls["pitch"],
+            controls["coaching_mode"],
             controls["trigger_interval_min"], controls["coaching_max_words"],
             controls["buffer_max_age_min"], controls["timer_check_interval_sec"],
             controls["tail_context_entries"], controls["no_observation_text"],
@@ -712,7 +727,7 @@ def create_app() -> gr.Blocks:
             provider, model, temp, max_tok, base_url, api_ver,
             dg_model, eot_thresh, retries, timeout,
             voice, rate, volume, pitch,
-            trigger_int, max_words, buf_age, timer_int,
+            mode, trigger_int, max_words, buf_age, timer_int,
             tail_ent, no_obs, debug,
             prompt_file,
             preset_name="", description="",
@@ -750,6 +765,7 @@ def create_app() -> gr.Blocks:
                     "pitch": pitch,
                 },
                 "session": {
+                    "coaching_mode": mode,
                     "trigger_interval_min": float(trigger_int),
                     "coaching_max_words": int(max_words),
                     "buffer_max_age_min": int(buf_age),
@@ -869,6 +885,7 @@ def create_app() -> gr.Blocks:
                 flat.get("rate", "-20%"),
                 flat.get("volume", "-15%"),
                 flat.get("pitch", "+0Hz"),
+                flat.get("coaching_mode", "english"),
                 flat.get("trigger_interval_min", 10),
                 flat.get("coaching_max_words", 80),
                 flat.get("buffer_max_age_min", 15),
@@ -891,6 +908,7 @@ def create_app() -> gr.Blocks:
             controls["connection_retries"], controls["connection_timeout"],
             controls["voice"], controls["rate"],
             controls["volume"], controls["pitch"],
+            controls["coaching_mode"],
             controls["trigger_interval_min"], controls["coaching_max_words"],
             controls["buffer_max_age_min"], controls["timer_check_interval_sec"],
             controls["tail_context_entries"], controls["no_observation_text"],

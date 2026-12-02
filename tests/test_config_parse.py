@@ -53,12 +53,14 @@ class ParseConfigTests(unittest.TestCase):
         self.assertEqual(config.llm_model, "cli-model")
         self.assertEqual(config.trigger_interval_min, 3)
 
-    def test_latest_prompt_version_is_selected(self) -> None:
+    def test_mode_default_prompt_is_selected(self) -> None:
         config = _parse()
-        versions = [
-            int(p.stem[1:]) for p in Path("prompts").glob("v*.txt")
-        ]
-        self.assertTrue(config.prompt_file.endswith(f"v{max(versions)}.txt"))
+        self.assertEqual(config.coaching_mode, "english")
+        self.assertEqual(config.prompt_file, cfg.DEFAULT_PROMPT_BY_MODE["english"])
+
+        meeting = _parse(["--mode", "meeting"])
+        self.assertEqual(meeting.coaching_mode, "meeting")
+        self.assertEqual(meeting.prompt_file, cfg.DEFAULT_PROMPT_BY_MODE["meeting"])
 
     def test_debug_flag_enables_debug_logs(self) -> None:
         self.assertTrue(_parse(["--debug-logs"]).debug_logs)

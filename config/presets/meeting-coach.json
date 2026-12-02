@@ -30,6 +30,7 @@
     "pitch": "+0Hz"
   },
   "session": {
+    "coaching_mode": "meeting",
     "trigger_interval_min": 10,
     "coaching_max_words": 20,
     "buffer_max_age_min": 15,

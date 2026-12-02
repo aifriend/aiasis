@@ -1,9 +1,7 @@
 """Loop 1: Audio capture → Silero VAD → Deepgram Flux v2 STT → transcript buffer."""
 
 import asyncio
-import base64
 import json
-import time
 from collections.abc import Callable
 from datetime import datetime
 
@@ -25,7 +23,7 @@ _stream: sd.InputStream | None = None
 _ws: websockets.WebSocketClientProtocol | None = None
 _vad_model: torch.jit.ScriptModule | None = None
 _audio_queue: asyncio.Queue | None = None
-_paused = False
+_pause_reasons: set[str] = set()
 _running = False
 _tasks: list[asyncio.Task] = []
 _dropped_audio_frames = 0
@@ -44,6 +42,12 @@ def _load_vad() -> torch.jit.ScriptModule:
         )
         _vad_model = model
     return _vad_model
+
+
+def _reset_vad_state() -> None:
+    """Clear recurrent VAD state at capture lifecycle boundaries."""
+    if _vad_model is not None:
+        _vad_model.reset_states()
 
 
 def _is_speech(chunk_int16: np.ndarray) -> bool:
@@ -102,14 +106,17 @@ async def _receive_transcripts(
     transcript_buffer: list[TranscriptEntry],
     on_end_of_turn: Callable[[int], None] | None = None,
 ) -> None:
-    """Read messages from Deepgram WS, append finals to buffer."""
+    """Read Flux events, append final turns, and keep receiving after reconnects."""
     global _ws, _running
 
-    while _running and _ws is not None:
+    while _running:
+        ws = _ws
+        if ws is None:
+            await asyncio.sleep(0.1)
+            continue
+
         try:
-            raw = await _ws.recv()
-            # Deepgram v2 sends base64-encoded JSON (when using binary mode)
-            # or plain JSON text — handle both
+            raw = await ws.recv()
             if isinstance(raw, bytes):
                 data = json.loads(raw.decode("utf-8"))
             else:
@@ -122,32 +129,37 @@ async def _receive_transcripts(
             if event == "StartOfTurn":
                 print(f"  🎙 Turn {turn_index} started")
 
-            if transcript:
-                entry: TranscriptEntry = {
-                    "timestamp": datetime.now().isoformat(),
-                    "text": transcript,
-                    "turn_index": turn_index or 0,
-                }
-                transcript_buffer.append(entry)
-                print(f"  📝 [{turn_index}] {transcript}")
-
             if event == "EndOfTurn":
+                if transcript:
+                    entry: TranscriptEntry = {
+                        "timestamp": datetime.now().isoformat(),
+                        "text": transcript,
+                        "turn_index": turn_index or 0,
+                    }
+                    transcript_buffer.append(entry)
+                    print(f"  📝 [{turn_index}] {transcript}")
+
                 confidence = data.get("end_of_turn_confidence", 0)
                 print(f"  ⏹ Turn {turn_index} ended (confidence: {confidence})")
                 if on_end_of_turn:
                     on_end_of_turn(turn_index)
 
         except websockets.ConnectionClosed:
-            if _running:
-                print("  ⚠ Deepgram connection lost. Reconnecting in 2s...")
-                await asyncio.sleep(2)
+            if _ws is ws:
+                _ws = None
+            if not _running:
+                break
+
+            reconnect_delay = 2
+            while _running and _ws is None:
+                print(f"  ⚠ Deepgram connection lost. Reconnecting in {reconnect_delay}s...")
+                await asyncio.sleep(reconnect_delay)
                 try:
                     _ws = await _connect_deepgram(_current_config)
                 except Exception as e:
                     print(f"  ✖ Reconnect failed: {e}")
-                    await asyncio.sleep(5)
-                continue
-            break
+                    reconnect_delay = min(reconnect_delay * 2, 30)
+
         except json.JSONDecodeError as e:
             print(f"  ⚠ Bad JSON from Deepgram: {e}")
         except Exception as e:
@@ -194,10 +206,11 @@ async def _audio_processor(
     config: Config,
     on_speech_time: Callable[[float], None] | None = None,
 ) -> None:
-    """Consume audio queue: VAD filter → send speech to Deepgram."""
+    """Consume audio queue and forward speech plus bounded trailing silence."""
     global _ws, _running, _speech_seconds
 
-    chunk_duration = config.vad_chunk_size / config.sample_rate  # seconds per chunk
+    chunk_duration = config.vad_chunk_size / config.sample_rate
+    silence_after_speech: float | None = None
 
     while _running:
         try:
@@ -205,22 +218,31 @@ async def _audio_processor(
         except asyncio.TimeoutError:
             continue
 
-        if _paused:
+        if is_paused():
             continue
 
-        # VAD: only send speech chunks to Deepgram
         try:
+            should_send = False
             if _is_speech(chunk):
+                silence_after_speech = 0.0
+                should_send = True
                 _speech_seconds += chunk_duration
                 if on_speech_time:
                     on_speech_time(_speech_seconds)
+            elif (
+                silence_after_speech is not None
+                and silence_after_speech < config.silence_padding_sec
+            ):
+                should_send = True
+                silence_after_speech += chunk_duration
+            else:
+                silence_after_speech = None
 
-                # Send raw int16 bytes to Deepgram
-                if _ws is not None:
-                    try:
-                        await _ws.send(chunk.tobytes())
-                    except websockets.ConnectionClosed:
-                        print("  ⚠ WS closed during send")
+            if should_send and _ws is not None:
+                try:
+                    await _ws.send(chunk.tobytes())
+                except websockets.ConnectionClosed:
+                    print("  ⚠ WS closed during send")
         except Exception as e:
             print(f"  ⚠ VAD/send error: {e}")
 
@@ -234,13 +256,14 @@ async def start_listening(
     on_end_of_turn: Callable[[int], None] | None = None,
 ) -> None:
     """Start the full Loop 1 pipeline: mic → VAD → Deepgram → buffer."""
-    global _stream, _ws, _audio_queue, _running, _paused, _speech_seconds
+    global _stream, _ws, _audio_queue, _running, _speech_seconds
     global _current_config, _tasks
     global _dropped_audio_frames
 
     _current_config = config
+    _reset_vad_state()
     _running = True
-    _paused = False
+    _pause_reasons.clear()
     _speech_seconds = 0.0
     _dropped_audio_frames = 0
     _audio_queue = asyncio.Queue(maxsize=config.audio_queue_max)
@@ -262,21 +285,25 @@ async def start_listening(
         # Thread-safe push to asyncio queue
         _schedule_audio_chunk(loop, indata.copy())
 
-    _stream = sd.InputStream(
-        samplerate=config.sample_rate,
-        blocksize=config.vad_chunk_size,
-        device=config.input_device,
-        channels=1,
-        dtype="int16",
-        callback=audio_callback,
-    )
-    _stream.start()
-    print("  ✓ Microphone capture started")
+    try:
+        _stream = sd.InputStream(
+            samplerate=config.sample_rate,
+            blocksize=config.vad_chunk_size,
+            device=config.input_device,
+            channels=1,
+            dtype="int16",
+            callback=audio_callback,
+        )
+        _stream.start()
+        print("  ✓ Microphone capture started")
 
-    # 3. Launch async tasks
-    t1 = asyncio.create_task(_audio_processor(config, on_speech_time))
-    t2 = asyncio.create_task(_receive_transcripts(transcript_buffer, on_end_of_turn))
-    _tasks = [t1, t2]
+        _tasks = [asyncio.create_task(_audio_processor(config, on_speech_time))]
+        _tasks.append(
+            asyncio.create_task(_receive_transcripts(transcript_buffer, on_end_of_turn))
+        )
+    except Exception:
+        await stop_listening()
+        raise
 
 
 async def stop_listening() -> None:
@@ -334,23 +361,44 @@ def _stop_and_close_stream(stream: sd.InputStream) -> None:
     stream.close()
 
 
-def pause() -> None:
-    """Pause audio forwarding (keep capturing but don't send)."""
-    global _paused
-    _paused = True
-    print("  ⏸ Listening paused")
+def pause(reason: str = "user") -> None:
+    """Pause forwarding and stop capture for an independent owner."""
+    was_paused = bool(_pause_reasons)
+    _pause_reasons.add(reason)
+    if not was_paused:
+        if _stream is not None:
+            try:
+                _stream.stop()
+            except Exception as e:
+                print(f"  ⚠ Could not pause microphone stream: {e}")
+        print("  ⏸ Listening paused")
 
 
-def resume() -> None:
-    """Resume audio forwarding."""
-    global _paused
-    _paused = False
-    print("  ▶ Listening resumed")
+def resume(reason: str = "user") -> None:
+    """Release one owner, discard stale audio, and restart capture when ready."""
+    was_paused = bool(_pause_reasons)
+    _pause_reasons.discard(reason)
+    if was_paused and not _pause_reasons:
+        if _audio_queue is not None:
+            while True:
+                try:
+                    _audio_queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+        if _stream is not None:
+            try:
+                _stream.start()
+            except Exception as e:
+                print(f"  ⚠ Could not resume microphone stream: {e}")
+        _reset_vad_state()
+        print("  ▶ Listening resumed")
 
 
-def is_paused() -> bool:
-    """Return whether Loop 1 forwarding is currently paused."""
-    return _paused
+def is_paused(reason: str | None = None) -> bool:
+    """Return whether any owner, or a specific owner, has paused forwarding."""
+    if reason is not None:
+        return reason in _pause_reasons
+    return bool(_pause_reasons)
 
 
 def get_speech_seconds() -> float:

@@ -17,7 +17,7 @@ edge-tts>=6.1.0
 
 # Audio playback for TTS output
 pydub>=0.25.1
-audioop-lts>=0.2.1      # audioop shim for Python 3.13+ (pydub dependency)
+audioop-lts>=0.2.1; python_version >= "3.13"  # audioop shim for Python 3.13+ (pydub dependency)
 certifi>=2024.0         # macOS SSL cert fix for Python.org builds
 
 # .env file loading
