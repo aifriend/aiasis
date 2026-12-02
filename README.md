@@ -1,15 +1,36 @@
-# AIASIS (PoC)
+<h1 align="center">AIASIS</h1>
 
-Mac-first Python CLI for validating in-ear AI coaching during live conversations.
+<p align="center">
+  <em>An in-ear AI assistant that listens to live conversations and whispers coaching insights back through your AirPods.</em>
+</p>
 
-## What It Does
+<p align="center">
+  <img alt="CI" src="https://github.com/aifriend/aiasis/actions/workflows/ci.yml/badge.svg">
+  <img alt="Python" src="https://img.shields.io/badge/python-3.11+-blue.svg">
+  <img alt="Deepgram" src="https://img.shields.io/badge/Deepgram-13ef93?style=flat">
+  <img alt="OpenAI" src="https://img.shields.io/badge/OpenAI-412991?style=flat&logo=openai&logoColor=white">
+  <img alt="Anthropic" src="https://img.shields.io/badge/Anthropic-191919?style=flat">
+  <img alt="License" src="https://img.shields.io/badge/license-MIT-green.svg">
+  <img alt="Status" src="https://img.shields.io/badge/status-PoC-orange.svg">
+</p>
 
-- **Loop 1:** Microphone capture -> Silero VAD -> Deepgram Flux STT -> transcript buffer
-- **Loop 2:** Timer/manual trigger -> LLM coaching response -> TTS playback through an output device (for example, AirPods)
-- **Coaching modes:** English practice (`prompts/v4.txt`), interview practice (`prompts/v3.txt`), and meeting coaching (`prompts/v1.txt`)
-- Persistent JSONL session logs in `logs/`, including stage timings and explicit spoken/error/no-observation outcomes
+<p align="center">
+  <img src="docs/hero.png" alt="In-ear AI coaching during a live conversation" width="720">
+</p>
 
-This repository is a product-validation PoC, not a production system. English practice is the current default; the other modes require separate validation.
+## The idea
+
+AIASIS is a Mac-first Python CLI for validating in-ear AI coaching during live conversations. It listens through the microphone, reasons over transcript context, and speaks concise feedback through the selected output device.
+
+This repository is a **product-validation proof of concept**, not a production system. English practice is the current default; interview and meeting modes require separate validation.
+
+## What it does
+
+- **Loop 1 — Listen:** microphone capture → Silero VAD → Deepgram Flux streaming STT → transcript buffer.
+- **Loop 2 — Coach:** timer/manual trigger → LLM response → TTS playback through an output device such as AirPods.
+- **Coaching modes:** English practice (`prompts/v4.txt`), interview practice (`prompts/v3.txt`), and meeting coaching (`prompts/v1.txt`).
+- **Persistent logs:** immediate JSONL lifecycle/provider events, stage timings, raw and spoken responses, and explicit spoken/error/no-observation outcomes.
+- **Reliability:** Deepgram reconnection, bounded trailing silence, provider timeouts, independent pause ownership, cancellation, and clean task shutdown.
 
 ## Requirements
 
@@ -19,23 +40,23 @@ This repository is a product-validation PoC, not a production system. English pr
 - Deepgram API key
 - LLM API access (OpenAI, Anthropic, or Azure OpenAI-compatible endpoint)
 
-## Quick Start
+## Quick start
 
 ```bash
-# 1) Create and activate virtual environment
+# 1) Create and activate the environment
 python3.12 -m venv .venv
 source .venv/bin/activate
 
 # 2) Install dependencies
 pip install -r requirements.txt
 
-# 3) Set required environment variables
+# 3) Configure credentials
 export DEEPGRAM_API_KEY="..."
 export LLM_PROVIDER="openai"     # openai | anthropic | azure
 export LLM_API_KEY="..."
 export LLM_MODEL="gpt-4o-mini"
 
-# Optional (required for azure provider)
+# Optional (required for Azure)
 # export LLM_BASE_URL="https://<your-resource>.openai.azure.com"
 # export LLM_API_VERSION="2025-04-01-preview"
 
@@ -45,7 +66,24 @@ python src/main.py
 
 For a uv-managed Python installation, `uv venv --python 3.12 --seed .venv` can replace the `venv` command above.
 
-## Audio Device Setup
+## Dashboard and presets
+
+```bash
+source .venv/bin/activate
+python src/dashboard.py
+```
+
+The local dashboard is available at `http://127.0.0.1:7860` and writes `config/active.json` for the next CLI startup. It provides audio, LLM, STT, TTS, session, prompt, preset, and log tabs. API keys are never written to that file.
+
+Presets are complete coaching configurations stored in `config/presets/`: `english-coach`, `interview-prep`, and `meeting-coach`.
+
+Configuration precedence is:
+
+```text
+CLI arguments > config/active.json > environment variables > hardcoded defaults
+```
+
+## Audio device setup
 
 List available devices:
 
@@ -54,16 +92,15 @@ source .venv/bin/activate
 python -m sounddevice
 ```
 
-Run with explicit input/output device indices:
+Run with explicit input/output indices:
 
 ```bash
-source .venv/bin/activate
 python src/main.py --input-device 2 --output-device 4
 ```
 
-If AirPods mic quality is poor, use built-in Mac mic for input and AirPods for output.
+If AirPods microphone quality is poor, use the built-in Mac microphone for input and AirPods for output only.
 
-## CLI Options
+## CLI options
 
 ```bash
 python src/main.py \
@@ -77,62 +114,67 @@ python src/main.py \
   --llm-model gpt-4o-mini
 ```
 
-- `--mode`: `english` (default), `interview`, or `meeting`; controls session orchestration
-- `--prompt`: defaults to the selected mode's prompt: `prompts/v4.txt`, `prompts/v3.txt`, or `prompts/v1.txt`
-- `--interval`: auto-trigger minutes from accumulated speech
-- `--max-words`: spoken coaching hard cap (must be `>= 5`)
-- `--llm-provider` / `--llm-model`: override environment values
+| Flag | Default | Meaning |
+|---|---|---|
+| `--mode` | `english` | `english`, `interview`, or `meeting`; controls orchestration independently of the prompt |
+| `--prompt` | Mode-specific | `prompts/v4.txt` for English, `v3.txt` for interview, `v1.txt` for meeting |
+| `--interval` | 10 | Auto-trigger after N minutes of accumulated speech |
+| `--max-words` | 80 (≥5 required) | Hard cap for spoken coaching |
+| `--debug-logs` | Off | Include full transcript payloads and verbose event output |
+| `--llm-provider` | Environment | Override `LLM_PROVIDER` |
+| `--llm-model` | Environment | Override `LLM_MODEL` |
 
-## Keyboard Controls
+## Keyboard controls
 
-- `s` start session
-- `q` stop and quit
-- `space` manual whisper trigger
-- `n` cancel the current practice operation and skip to a new challenge
-- `x` abort active TTS playback
-- `p` pause/resume transcription
-- `1-5` rate last whisper
+| Key | Action |
+|---|---|
+| `s` | Start session |
+| `q` | Stop and quit |
+| `space` | Manual whisper trigger |
+| `n` | Cancel the current practice operation and start a new challenge |
+| `x` | Abort active TTS playback |
+| `p` | Pause/resume transcription independently of automatic whisper pauses |
+| `1`–`5` | Rate the last spoken whisper |
 
-## Logs
+## Session logs
 
 Session logs are created in `logs/` as `session-YYYY-MM-DD-HHMMSS-<id>.jsonl`.
 
-Events and whisper records are appended immediately, including sessions with no whispers. Logs include:
+Events and whisper records are appended immediately, including zero-whisper sessions. They include:
 
-- lifecycle and provider-stage events with monotonic timings
-- whisper outcomes, raw LLM responses, spoken text, stage durations, ratings, and prompt versions
-- a final summary with spoken-whisper, error, no-observation, rating, and abort counts
+- Lifecycle and provider-stage events with monotonic timings.
+- Whisper outcomes, raw LLM responses, spoken text, stage durations, ratings, and prompt versions.
+- A single current summary with spoken-whisper, error, no-observation, rating, and abort counts.
 
-Full transcript payloads are included only when `--debug-logs` is enabled.
+Post-playback ratings update the existing whisper record and refresh the summary without duplication. Full transcript payloads are included only when `--debug-logs` is enabled.
 
-## Automated Tests
+## Automated tests
 
 ```bash
 source .venv/bin/activate
 python -m unittest discover -s src -p 'test_*.py' -v
 python -m pip check
+
+# Equivalent pytest discovery for the src/ and tests/ suites
+python -m pytest -q
 ```
 
 Provider APIs and playback are mocked in unit tests. Real microphone, AirPods, long-session, and product-quality validation remain separate checkpoints.
 
-## Dashboard
+## Security and privacy
 
-```bash
-source .venv/bin/activate
-python src/dashboard.py
-```
+- API keys are read from environment variables (`.env` is supported via `python-dotenv`).
+- Never hardcode secrets in source files or commit `.env` or real credentials.
+- Transcript and LLM outputs may contain sensitive conversation content; treat `logs/` as sensitive data.
 
-The local dashboard is available at `http://127.0.0.1:7860` and writes `config/active.json` for the next CLI startup.
+## Project docs
 
-## Security Notes
-
-- API keys are read from environment variables (`.env` is supported via `python-dotenv`)
-- Never hardcode secrets in source files
-- Never commit `.env` or real credentials
-- Transcript and LLM outputs may contain sensitive conversation content; treat `logs/` as sensitive data
-
-## Project Docs
-
-- Current architecture, behavior, and findings: `docs/aiasis-current-system-analysis.md`
+- Current architecture, behavior, and verified findings: `docs/aiasis-current-system-analysis.md`
 - Product/validation plan: `docs/aiasis-poc.md`
+- Long-term blueprint: `docs/aiasis-blueprint.md`
+- Coaching design: `docs/aiasis-coacher.md`
 - Internal project instructions: `CLAUDE.md`
+
+## License
+
+MIT. See `LICENSE`.
