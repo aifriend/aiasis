@@ -256,8 +256,14 @@ def build_stt_tab():
 
 def build_tts_tab():
     """TTS settings tab."""
-    gr.Markdown("### Text-to-Speech (edge-tts)")
+    gr.Markdown("### Text-to-Speech")
 
+    provider = gr.Dropdown(
+        choices=["edge", "azure", "cartesia"],
+        value="edge",
+        label="TTS Provider",
+        info="Azure and Cartesia require their own credentials in the CLI environment",
+    )
     voices = _list_tts_voices()
     voice = gr.Dropdown(
         choices=voices,
@@ -308,7 +314,7 @@ def build_tts_tab():
         outputs=preview_audio,
     )
 
-    return voice, rate, volume, pitch
+    return provider, voice, rate, volume, pitch
 
 
 def build_session_tab():
@@ -328,6 +334,11 @@ def build_session_tab():
     max_words = gr.Number(
         value=80, label="Coaching Max Words",
         info="Hard cap for spoken coaching length",
+        precision=0,
+    )
+    max_retries = gr.Number(
+        value=2, label="Max Assessment Retries",
+        info="Switch to a slowed challenge after this many failed retries",
         precision=0,
     )
     buffer_age = gr.Number(
@@ -354,9 +365,13 @@ def build_session_tab():
         value=False, label="Debug Logs",
         info="Include full transcript payloads in session logs",
     )
+    auto_eot = gr.Checkbox(
+        value=False, label="Automatic End-of-Turn Feedback",
+        info="Requires echo-free input; manual triggering remains available",
+    )
 
-    return (coaching_mode, trigger_interval, max_words, buffer_age, timer_interval,
-            tail_entries, no_obs_text, debug_toggle)
+    return (coaching_mode, trigger_interval, max_words, max_retries, buffer_age,
+            timer_interval, tail_entries, no_obs_text, debug_toggle, auto_eot)
 
 
 def build_prompt_tab():
@@ -566,17 +581,17 @@ def create_app() -> gr.Blocks:
 
             # ── TTS Tab ──────────────────────────────────────────────────
             with gr.Tab("🔊 TTS"):
-                (controls["voice"], controls["rate"],
+                (controls["tts_provider"], controls["voice"], controls["rate"],
                  controls["volume"], controls["pitch"],
                 ) = build_tts_tab()
 
             # ── Session Tab ──────────────────────────────────────────────
             with gr.Tab("⚙ Session"):
                 (controls["coaching_mode"], controls["trigger_interval_min"],
-                 controls["coaching_max_words"],
+                 controls["coaching_max_words"], controls["max_retries"],
                  controls["buffer_max_age_min"], controls["timer_check_interval_sec"],
                  controls["tail_context_entries"], controls["no_observation_text"],
-                 controls["debug_logs"],
+                 controls["debug_logs"], controls["auto_eot"],
                 ) = build_session_tab()
 
             # ── Prompt Tab ───────────────────────────────────────────────
@@ -654,6 +669,7 @@ def create_app() -> gr.Blocks:
                 flat.get("connection_retries", 3),
                 flat.get("connection_timeout", 15),
                 # TTS
+                flat.get("tts_provider", "edge"),
                 flat.get("voice", "en-US-AriaNeural"),
                 flat.get("rate", "-20%"),
                 flat.get("volume", "-15%"),
@@ -662,11 +678,13 @@ def create_app() -> gr.Blocks:
                 flat.get("coaching_mode", "english"),
                 flat.get("trigger_interval_min", 10),
                 flat.get("coaching_max_words", 80),
+                flat.get("max_retries", 2),
                 flat.get("buffer_max_age_min", 15),
                 flat.get("timer_check_interval_sec", 5),
                 flat.get("tail_context_entries", 3),
                 flat.get("no_observation_text", "No notable observations."),
                 flat.get("debug_logs", False),
+                flat.get("auto_eot", False),
                 # Prompt
                 gr.update(value=prompt_file),
                 prompt_content,
@@ -686,14 +704,15 @@ def create_app() -> gr.Blocks:
             controls["deepgram_model"], controls["eot_threshold"],
             controls["connection_retries"], controls["connection_timeout"],
             # TTS
-            controls["voice"], controls["rate"],
+            controls["tts_provider"], controls["voice"], controls["rate"],
             controls["volume"], controls["pitch"],
             # Session
             controls["coaching_mode"],
             controls["trigger_interval_min"], controls["coaching_max_words"],
+            controls["max_retries"],
             controls["buffer_max_age_min"], controls["timer_check_interval_sec"],
             controls["tail_context_entries"], controls["no_observation_text"],
-            controls["debug_logs"],
+            controls["debug_logs"], controls["auto_eot"],
             # Prompt
             controls["prompt_selector"], controls["prompt_editor"],
             # Status
@@ -712,13 +731,14 @@ def create_app() -> gr.Blocks:
             controls["base_url"], controls["api_version"],
             controls["deepgram_model"], controls["eot_threshold"],
             controls["connection_retries"], controls["connection_timeout"],
-            controls["voice"], controls["rate"],
+            controls["tts_provider"], controls["voice"], controls["rate"],
             controls["volume"], controls["pitch"],
             controls["coaching_mode"],
             controls["trigger_interval_min"], controls["coaching_max_words"],
+            controls["max_retries"],
             controls["buffer_max_age_min"], controls["timer_check_interval_sec"],
             controls["tail_context_entries"], controls["no_observation_text"],
-            controls["debug_logs"],
+            controls["debug_logs"], controls["auto_eot"],
             controls["prompt_selector"],
         ]
 
@@ -726,9 +746,9 @@ def create_app() -> gr.Blocks:
             input_dev, output_dev, vad_thresh, queue_max,
             provider, model, temp, max_tok, base_url, api_ver,
             dg_model, eot_thresh, retries, timeout,
-            voice, rate, volume, pitch,
-            mode, trigger_int, max_words, buf_age, timer_int,
-            tail_ent, no_obs, debug,
+            tts_provider, voice, rate, volume, pitch,
+            mode, trigger_int, max_words, max_retries, buf_age, timer_int,
+            tail_ent, no_obs, debug, auto_eot,
             prompt_file,
             preset_name="", description="",
         ) -> dict:
@@ -759,6 +779,7 @@ def create_app() -> gr.Blocks:
                     "connection_timeout": int(timeout),
                 },
                 "tts": {
+                    "tts_provider": tts_provider,
                     "voice": voice,
                     "rate": rate,
                     "volume": volume,
@@ -768,11 +789,13 @@ def create_app() -> gr.Blocks:
                     "coaching_mode": mode,
                     "trigger_interval_min": float(trigger_int),
                     "coaching_max_words": int(max_words),
+                    "max_retries": int(max_retries),
                     "buffer_max_age_min": int(buf_age),
                     "timer_check_interval_sec": int(timer_int),
                     "tail_context_entries": int(tail_ent),
                     "no_observation_text": no_obs,
                     "debug_logs": bool(debug),
+                    "auto_eot": bool(auto_eot),
                 },
                 "prompt": {
                     "file": prompt_file or "",
@@ -881,6 +904,7 @@ def create_app() -> gr.Blocks:
                 flat.get("eot_threshold", 0.7),
                 flat.get("connection_retries", 3),
                 flat.get("connection_timeout", 15),
+                flat.get("tts_provider", "edge"),
                 flat.get("voice", "en-US-AriaNeural"),
                 flat.get("rate", "-20%"),
                 flat.get("volume", "-15%"),
@@ -888,11 +912,13 @@ def create_app() -> gr.Blocks:
                 flat.get("coaching_mode", "english"),
                 flat.get("trigger_interval_min", 10),
                 flat.get("coaching_max_words", 80),
+                flat.get("max_retries", 2),
                 flat.get("buffer_max_age_min", 15),
                 flat.get("timer_check_interval_sec", 5),
                 flat.get("tail_context_entries", 3),
                 flat.get("no_observation_text", "No notable observations."),
                 flat.get("debug_logs", False),
+                flat.get("auto_eot", False),
                 gr.update(choices=prompt_files, value=prompt_file),
                 prompt_content,
             ]
@@ -906,13 +932,14 @@ def create_app() -> gr.Blocks:
             controls["base_url"], controls["api_version"],
             controls["deepgram_model"], controls["eot_threshold"],
             controls["connection_retries"], controls["connection_timeout"],
-            controls["voice"], controls["rate"],
+            controls["tts_provider"], controls["voice"], controls["rate"],
             controls["volume"], controls["pitch"],
             controls["coaching_mode"],
             controls["trigger_interval_min"], controls["coaching_max_words"],
+            controls["max_retries"],
             controls["buffer_max_age_min"], controls["timer_check_interval_sec"],
             controls["tail_context_entries"], controls["no_observation_text"],
-            controls["debug_logs"],
+            controls["debug_logs"], controls["auto_eot"],
             controls["prompt_selector"], controls["prompt_editor"],
         ]
         app.load(fn=on_load, outputs=load_on_start_outputs)

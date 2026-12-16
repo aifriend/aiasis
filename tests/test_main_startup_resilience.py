@@ -1,7 +1,11 @@
 """Unit tests for graceful startup failure handling."""
 
+import sys
+from pathlib import Path
 import unittest
 from unittest.mock import AsyncMock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from config import Config
 from main import Session, _handle_key, _teardown
@@ -19,7 +23,11 @@ class MainStartupResilienceTests(unittest.IsolatedAsyncioTestCase):
             )
         )
 
-        with patch("main.start_listening", new=AsyncMock(side_effect=TimeoutError("timed out"))):
+        with (
+            patch("main.start_listening", new=AsyncMock(side_effect=TimeoutError("timed out"))),
+            patch("main._begin_session_log"),
+            patch("main._log_event"),
+        ):
             keep_running = await _handle_key("s", session)
 
         self.assertTrue(keep_running)

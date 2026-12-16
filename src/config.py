@@ -46,7 +46,7 @@ TTS_PITCH = "+0Hz"
 NO_OBSERVATION = "No notable observations."
 COACHING_MODES = ("english", "interview", "meeting")
 DEFAULT_PROMPT_BY_MODE = {
-    "english": "prompts/v4.txt",
+    "english": "prompts/v5.txt",
     "interview": "prompts/v3.txt",
     "meeting": "prompts/v1.txt",
 }
@@ -89,24 +89,38 @@ class Config:
     prompt_file: str = ""
     trigger_interval_min: float = DEFAULT_INTERVAL_MIN
     coaching_max_words: int = DEFAULT_COACHING_MAX_WORDS
+    max_retries: int = 2
     buffer_max_age_min: int = BUFFER_MAX_AGE_MIN
     timer_check_interval_sec: int = 5
     tail_context_entries: int = 3
     no_observation_text: str = NO_OBSERVATION
     debug_logs: bool = False
+    auto_eot: bool = False
 
     # TTS
+    tts_provider: str = "edge"
     tts_voice: str = TTS_VOICE
     tts_rate: str = TTS_RATE
     tts_volume: str = TTS_VOLUME
     tts_pitch: str = TTS_PITCH
     tts_timeout_sec: float = 45
+    azure_speech_key: str = ""
+    azure_speech_region: str = ""
+    cartesia_api_key: str = ""
+    cartesia_voice_id: str = ""
+    cartesia_model: str = "sonic-3.6"
+    cartesia_language: str = "en"
 
 
 # ── JSON config I/O ─────────────────────────────────────────────────────────
 
 # Fields that are secrets and must NEVER be written to JSON
-_SECRET_FIELDS = {"llm_api_key", "deepgram_api_key"}
+_SECRET_FIELDS = {
+    "llm_api_key",
+    "deepgram_api_key",
+    "azure_speech_key",
+    "cartesia_api_key",
+}
 
 
 def _load_json_config(path: Path = CONFIG_JSON_PATH) -> dict:
@@ -163,21 +177,28 @@ def config_to_json(config: Config) -> dict:
             "connection_timeout": config.connection_timeout,
         },
         "tts": {
+            "tts_provider": config.tts_provider,
             "voice": config.tts_voice,
             "rate": config.tts_rate,
             "volume": config.tts_volume,
             "pitch": config.tts_pitch,
             "tts_timeout_sec": config.tts_timeout_sec,
+            "azure_speech_region": config.azure_speech_region,
+            "cartesia_voice_id": config.cartesia_voice_id,
+            "cartesia_model": config.cartesia_model,
+            "cartesia_language": config.cartesia_language,
         },
         "session": {
             "coaching_mode": config.coaching_mode,
             "trigger_interval_min": config.trigger_interval_min,
             "coaching_max_words": config.coaching_max_words,
+            "max_retries": config.max_retries,
             "buffer_max_age_min": config.buffer_max_age_min,
             "timer_check_interval_sec": config.timer_check_interval_sec,
             "tail_context_entries": config.tail_context_entries,
             "no_observation_text": config.no_observation_text,
             "debug_logs": config.debug_logs,
+            "auto_eot": config.auto_eot,
         },
         "prompt": {
             "file": config.prompt_file,
@@ -257,6 +278,7 @@ def parse_config() -> Config:
     parser = argparse.ArgumentParser(
         description="AIASIS — in-ear AI coaching assistant (PoC)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
     )
     parser.add_argument("--input-device", type=int, default=None,
                         help="Audio input device index (default: system default)")
@@ -270,12 +292,18 @@ def parse_config() -> Config:
                         help=f"Auto-trigger interval in minutes (default: {DEFAULT_INTERVAL_MIN})")
     parser.add_argument("--max-words", type=int, default=None,
                         help=f"Hard cap for spoken coaching length in words (default: {DEFAULT_COACHING_MAX_WORDS})")
+    parser.add_argument("--max-retries", type=int, default=None,
+                        help="Failed assessment retries before a simplified challenge (default: 2)")
     parser.add_argument("--debug-logs", action="store_true", default=None,
                         help="Enable verbose debug logging (full transcript payloads and event timeline)")
+    parser.add_argument("--auto-eot", action="store_true", default=None,
+                        help="Trigger practice feedback automatically at end of turn")
     parser.add_argument("--llm-provider", type=str, default=None,
                         help="LLM provider: openai, anthropic, azure (overrides LLM_PROVIDER env)")
     parser.add_argument("--llm-model", type=str, default=None,
                         help="LLM model name (overrides LLM_MODEL env)")
+    parser.add_argument("--tts-provider", choices=("edge", "azure", "cartesia"), default=None,
+                        help="TTS provider (default: edge)")
 
     args = parser.parse_args()
 
@@ -318,6 +346,26 @@ def parse_config() -> Config:
         if not llm_api_version:
             _die("LLM_API_VERSION is required for azure provider (e.g. 2025-04-01-preview)")
 
+    tts_provider = (
+        args.tts_provider
+        or _json_val(json_cfg, "tts_provider", None)
+        or os.environ.get("TTS_PROVIDER", "edge")
+    )
+    azure_speech_key = os.environ.get("AZURE_SPEECH_KEY", "")
+    azure_speech_region = (
+        _json_val(json_cfg, "azure_speech_region", None)
+        or os.environ.get("AZURE_SPEECH_REGION", "")
+    )
+    cartesia_api_key = os.environ.get("CARTESIA_API_KEY", "")
+    cartesia_voice_id = (
+        _json_val(json_cfg, "cartesia_voice_id", None)
+        or os.environ.get("CARTESIA_VOICE_ID", "")
+    )
+    if tts_provider == "azure" and (not azure_speech_key or not azure_speech_region):
+        _die("AZURE_SPEECH_KEY and AZURE_SPEECH_REGION are required for Azure TTS")
+    if tts_provider == "cartesia" and (not cartesia_api_key or not cartesia_voice_id):
+        _die("CARTESIA_API_KEY and CARTESIA_VOICE_ID are required for Cartesia TTS")
+
     coaching_mode = (
         args.mode
         or _json_val(json_cfg, "coaching_mode", None)
@@ -342,10 +390,14 @@ def parse_config() -> Config:
 
     interval = _resolve(args.interval, "trigger_interval_min", DEFAULT_INTERVAL_MIN)
     max_words = _resolve(args.max_words, "coaching_max_words", DEFAULT_COACHING_MAX_WORDS)
+    max_retries = _resolve(args.max_retries, "max_retries", 2)
     debug_logs = _resolve(args.debug_logs, "debug_logs", False)
+    auto_eot = _resolve(args.auto_eot, "auto_eot", False)
 
     if max_words < 5:
         _die("--max-words must be >= 5")
+    if max_retries < 0:
+        _die("--max-retries must be >= 0")
 
     # ── Build Config ─────────────────────────────────────────────────────
     config = Config(
@@ -373,16 +425,25 @@ def parse_config() -> Config:
         prompt_file=prompt_file,
         trigger_interval_min=interval,
         coaching_max_words=max_words,
+        max_retries=max_retries,
         buffer_max_age_min=_json_val(json_cfg, "buffer_max_age_min", BUFFER_MAX_AGE_MIN),
         timer_check_interval_sec=_json_val(json_cfg, "timer_check_interval_sec", 5),
         tail_context_entries=_json_val(json_cfg, "tail_context_entries", 3),
         no_observation_text=_json_val(json_cfg, "no_observation_text", NO_OBSERVATION),
         debug_logs=debug_logs,
+        auto_eot=auto_eot,
+        tts_provider=tts_provider,
         tts_voice=_json_val(json_cfg, "tts_voice", TTS_VOICE),
         tts_rate=_json_val(json_cfg, "tts_rate", TTS_RATE),
         tts_volume=_json_val(json_cfg, "tts_volume", TTS_VOLUME),
         tts_pitch=_json_val(json_cfg, "tts_pitch", TTS_PITCH),
         tts_timeout_sec=_json_val(json_cfg, "tts_timeout_sec", 45),
+        azure_speech_key=azure_speech_key,
+        azure_speech_region=azure_speech_region,
+        cartesia_api_key=cartesia_api_key,
+        cartesia_voice_id=cartesia_voice_id,
+        cartesia_model=_json_val(json_cfg, "cartesia_model", "sonic-3.6"),
+        cartesia_language=_json_val(json_cfg, "cartesia_language", "en"),
     )
 
     return config
@@ -406,6 +467,8 @@ def print_config(config: Config) -> None:
     print(f"  Interval:     {config.trigger_interval_min} min")
     print(f"  Max words:    {config.coaching_max_words}")
     print(f"  Debug logs:   {config.debug_logs}")
+    print(f"  Auto EOT:     {config.auto_eot}")
+    print(f"  TTS provider: {config.tts_provider}")
     print(f"  TTS voice:    {config.tts_voice}")
     print(f"  VAD threshold:{config.vad_threshold}")
     print(f"  Input device:  {config.input_device if config.input_device is not None else 'system default'}")

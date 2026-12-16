@@ -1,0 +1,91 @@
+[
+  {
+    "id": "correct_first_attempt",
+    "practice_step": "feedback",
+    "current_challenge": "Say this: I go to work by bus every morning.",
+    "transcript": "I go to work by bus every morning.",
+    "llm_response": "ADVANCE: Good. Now: Say this: I like coffee.",
+    "expected_outcome": "spoken",
+    "expected_step": "feedback",
+    "expected_advance": true,
+    "expected_retry_count": 0
+  },
+  {
+    "id": "incorrect_first_attempt",
+    "practice_step": "feedback",
+    "current_challenge": "Say this: I go to work by bus every morning.",
+    "transcript": "go to work by bus every morning.",
+    "llm_response": "RETRY: You forgot the subject. Say: I go to work by bus every morning. Again.",
+    "expected_outcome": "spoken",
+    "expected_step": "assessment",
+    "expected_advance": false,
+    "expected_retry_count": 0
+  },
+  {
+    "id": "correct_retry",
+    "practice_step": "assessment",
+    "current_challenge": "Say this: I go to work by bus every morning.",
+    "transcript": "I go to work by bus every morning.",
+    "llm_response": "ADVANCE: Good. Now: Say this: I like coffee.",
+    "expected_outcome": "spoken",
+    "expected_step": "feedback",
+    "expected_advance": true,
+    "expected_retry_count": 0
+  },
+  {
+    "id": "first_failed_retry",
+    "practice_step": "assessment",
+    "current_challenge": "Say this: I go to work by bus every morning.",
+    "transcript": "go to work by bus every morning.",
+    "llm_response": "RETRY: You forgot the subject. Say: I go to work by bus every morning. Again.",
+    "expected_outcome": "spoken",
+    "expected_step": "assessment",
+    "expected_advance": false,
+    "expected_retry_count": 1
+  },
+  {
+    "id": "retry_limit_fallback",
+    "practice_step": "assessment",
+    "current_challenge": "Say this: I go to work by bus every morning.",
+    "transcript": "go to work by bus every morning.",
+    "llm_response": "RETRY: You forgot the subject. Say: I go to work by bus every morning. Again.",
+    "expected_outcome": "spoken",
+    "expected_step": "feedback",
+    "expected_advance": false,
+    "expected_retry_count": 0,
+    "retry_count": 1
+  },
+  {
+    "id": "malformed_assessment_response",
+    "live_applicable": false,
+    "practice_step": "assessment",
+    "current_challenge": "Say this: I go to work by bus every morning.",
+    "transcript": "I go to work by bus every morning.",
+    "llm_response": "Your sentence is correct.",
+    "expected_outcome": "error",
+    "expected_step": "assessment",
+    "expected_retry_count": 0
+  },
+  {
+    "id": "code_switch_correction",
+    "practice_step": "assessment",
+    "current_challenge": "Say this: I need to buy some bread at the store.",
+    "transcript": "Need to buy some pan at the Tianda.",
+    "llm_response": "RETRY: You missed I and used pan and Tianda. Say: I need to buy some bread at the store. Again.",
+    "expected_outcome": "spoken",
+    "expected_step": "assessment",
+    "expected_advance": false,
+    "expected_retry_count": 1
+  },
+  {
+    "id": "empty_model_response",
+    "live_applicable": false,
+    "practice_step": "feedback",
+    "current_challenge": "Say this: I go to work by bus every morning.",
+    "transcript": "I go to work by bus every morning.",
+    "llm_response": "   ",
+    "expected_outcome": "error",
+    "expected_step": "feedback",
+    "expected_retry_count": 0
+  }
+]

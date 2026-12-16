@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import dashboard
 from config import (
@@ -23,8 +23,8 @@ from config import (
 
 class DashboardConfigTests(unittest.TestCase):
     def test_preset_error_matches_registered_output_count(self) -> None:
-        error = dashboard._preset_load_error("No preset selected", 29)
-        self.assertEqual(len(error), 29)
+        error = dashboard._preset_load_error("No preset selected", 32)
+        self.assertEqual(len(error), 32)
         self.assertEqual(error[-1], "No preset selected")
 
     def test_load_preset_registration_has_one_output_per_value(self) -> None:
@@ -42,15 +42,20 @@ class DashboardConfigTests(unittest.TestCase):
             item for item in app.config["dependencies"]
             if item.get("api_name") == "load_preset"
         )
-        self.assertEqual(len(dependency["outputs"]), 29)
+        self.assertEqual(len(dependency["outputs"]), 32)
 
     def test_config_round_trip_preserves_mode_and_timeouts_without_secrets(self) -> None:
         config = Config(
             coaching_mode="english",
             llm_api_key="llm-secret",
             deepgram_api_key="deepgram-secret",
+            azure_speech_key="azure-secret",
+            cartesia_api_key="cartesia-secret",
             llm_timeout_sec=12,
             tts_timeout_sec=9,
+            max_retries=3,
+            auto_eot=True,
+            tts_provider="cartesia",
         )
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "active.json"
@@ -60,8 +65,13 @@ class DashboardConfigTests(unittest.TestCase):
         self.assertEqual(loaded["coaching_mode"], "english")
         self.assertEqual(loaded["llm_timeout_sec"], 12)
         self.assertEqual(loaded["tts_timeout_sec"], 9)
+        self.assertEqual(loaded["max_retries"], 3)
+        self.assertTrue(loaded["auto_eot"])
+        self.assertEqual(loaded["tts_provider"], "cartesia")
         self.assertNotIn("llm-secret", str(loaded))
         self.assertNotIn("deepgram-secret", str(loaded))
+        self.assertNotIn("azure-secret", str(loaded))
+        self.assertNotIn("cartesia-secret", str(loaded))
 
     def test_print_config_distinguishes_device_zero_from_default(self) -> None:
         output = []

@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from config import Config
 from loop2 import trigger_whisper
@@ -61,6 +61,24 @@ class PracticeResponseTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertFalse(result.practice_advance)
         self.assertEqual(result.spoken_text, "I went yesterday. Again.")
+    async def test_missing_required_directive_is_an_error_not_speech(self) -> None:
+        config = self._config()
+        config.prompt_file = "prompts/v5.txt"
+        with (
+            patch("loop2._call_llm", new=AsyncMock(return_value="Your sentence is correct.")),
+            patch("loop2._synthesize_tts", new=AsyncMock()) as tts_mock,
+        ):
+            result = await trigger_whisper(
+                config,
+                [],
+                [],
+                practice_step="assessment",
+            )
+
+        self.assertEqual(result.outcome, "error")
+        self.assertEqual(result.spoken_text, "")
+        self.assertIn("directive", result.error)
+        tts_mock.assert_not_awaited()
 
 
 if __name__ == "__main__":

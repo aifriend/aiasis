@@ -52,6 +52,8 @@ class Session:
         self.last_sent_timestamp: str | None = None
         self.practice_step = PracticeStep.CHALLENGE
         self.current_challenge = ""
+        self.retry_count = 0
+        self._last_eot_timestamp: str | None = None
         self._whisper_task: asyncio.Task | None = None
         self._tasks: set[asyncio.Task] = set()
 
@@ -223,6 +225,8 @@ def _write_whisper_log(session: Session, wr: WhisperResult) -> None:
         "llm_response": wr.llm_response,
         "spoken_text": wr.spoken_text,
         "llm_duration_ms": wr.llm_duration_ms,
+        "llm_input_tokens": wr.llm_input_tokens,
+        "llm_output_tokens": wr.llm_output_tokens,
         "tts_synthesis_duration_ms": wr.tts_synthesis_duration_ms,
         "trigger_to_playback_ms": wr.trigger_to_playback_ms,
         "tts_duration_ms": wr.tts_duration_ms,
@@ -343,6 +347,39 @@ def _reset_practice_context(session: Session) -> None:
     session.last_sent_timestamp = None
     session.current_challenge = ""
     session.practice_step = PracticeStep.CHALLENGE
+    session.retry_count = 0
+    session._last_eot_timestamp = None
+
+
+def _slowed_challenge(challenge: str) -> str:
+    """Return a deterministic simplified task after retry exhaustion."""
+    for prefix in ("Good. Now: ", "Good. Next question: ", "Say this: "):
+        if challenge.startswith(prefix):
+            challenge = challenge[len(prefix):]
+    return f"Say this slowly: {challenge}"
+
+
+def _on_end_of_turn(session: Session, turn_index: int) -> None:
+    """Trigger practice feedback once per completed turn when explicitly enabled."""
+    if (
+        not session.config.auto_eot
+        or not session.active
+        or session.practice_step == PracticeStep.CHALLENGE
+        or session._whisper_in_progress
+        or is_paused()
+        or not session.transcript_buffer
+    ):
+        return
+
+    latest_timestamp = session.transcript_buffer[-1].get("timestamp", "")
+    if latest_timestamp == session._last_eot_timestamp:
+        return
+    session._last_eot_timestamp = latest_timestamp
+    _log_event(session, "end_of_turn_triggered", {
+        "turn_index": turn_index,
+        "trigger_type": "eot",
+    })
+    _start_whisper(session, "eot")
 
 
 async def _do_whisper(session: Session, trigger_type: str) -> None:
@@ -411,17 +448,12 @@ async def _do_whisper(session: Session, trigger_type: str) -> None:
             whisper_id=whisper_id,
             practice_step=session.practice_step.value if practice_mode else None,
             current_challenge=session.current_challenge,
+            retry_count=session.retry_count,
+            max_retries=session.config.max_retries,
         )
 
         session.whisper_results.append(result)
         _write_whisper_log(session, result)
-        _log_event(session, "whisper_completed", {
-            "whisper_id": whisper_id,
-            "outcome": result.outcome,
-            "trigger_to_playback_ms": result.trigger_to_playback_ms,
-            "practice_step": session.practice_step.value,
-            "practice_advance": result.practice_advance,
-        })
 
         if session.config.coaching_mode == "meeting":
             if result.outcome != "error":
@@ -437,13 +469,35 @@ async def _do_whisper(session: Session, trigger_type: str) -> None:
             if session.practice_step == PracticeStep.CHALLENGE:
                 session.current_challenge = result.llm_response
                 session.practice_step = PracticeStep.FEEDBACK
+                session.retry_count = 0
             elif session.practice_step == PracticeStep.FEEDBACK:
-                session.practice_step = PracticeStep.ASSESSMENT
+                if result.practice_advance is True:
+                    session.current_challenge = result.llm_response
+                    session.practice_step = PracticeStep.FEEDBACK
+                    session.retry_count = 0
+                else:
+                    session.practice_step = PracticeStep.ASSESSMENT
+                    session.retry_count = 0
             elif result.practice_advance is True:
                 session.current_challenge = result.llm_response
                 session.practice_step = PracticeStep.FEEDBACK
+                session.retry_count = 0
+            else:
+                session.retry_count += 1
+                if session.retry_count >= session.config.max_retries:
+                    session.current_challenge = _slowed_challenge(session.current_challenge)
+                    session.practice_step = PracticeStep.FEEDBACK
+                    session.retry_count = 0
 
         session.previous_whispers = session.previous_whispers[-4:]
+        _log_event(session, "whisper_completed", {
+            "whisper_id": whisper_id,
+            "outcome": result.outcome,
+            "trigger_to_playback_ms": result.trigger_to_playback_ms,
+            "practice_step": session.practice_step.value,
+            "practice_advance": result.practice_advance,
+            "retry_count": session.retry_count,
+        })
         reset_speech_seconds()
 
     except asyncio.CancelledError:
@@ -508,6 +562,7 @@ async def _handle_key(key: str, session: Session) -> bool:
                 config=session.config,
                 transcript_buffer=session.transcript_buffer,
                 on_speech_time=lambda secs: None,  # tracked internally in loop1
+                on_end_of_turn=lambda turn_index: _on_end_of_turn(session, turn_index),
             )
         except Exception as e:
             session.active = False
@@ -517,7 +572,8 @@ async def _handle_key(key: str, session: Session) -> bool:
             return True
 
         _log_event(session, "listener_started")
-        _track_task(session, _timer_loop(session))
+        if session.config.coaching_mode == "meeting" or not session.config.auto_eot:
+            _track_task(session, _timer_loop(session))
         if session.config.coaching_mode in ("english", "interview"):
             _start_whisper(session, "challenge")
         return True
