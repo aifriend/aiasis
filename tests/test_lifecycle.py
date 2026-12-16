@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, patch
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import loop1
 import loop2
@@ -85,7 +85,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         )
         config.llm_timeout_sec = 0.001
 
-        async def slow_llm(*args):
+        async def slow_llm(*args, **kwargs):
             await asyncio.sleep(0.02)
             return "Again."
 

@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import loop1
 import main
@@ -101,6 +101,26 @@ class CoachingModeTests(unittest.IsolatedAsyncioTestCase):
                 }]
                 await main._do_whisper(self.session, "manual")
                 self.assertEqual(self.session.practice_step.value, expected_step)
+
+    async def test_retry_limit_switches_to_simplified_challenge(self) -> None:
+        self.session = main.Session(_config())
+        self.session.practice_step = main.PracticeStep.ASSESSMENT
+        self.session.current_challenge = "Say this: I go to work by bus."
+        self.session.retry_count = 1
+        self.session.transcript_buffer = [{
+            "timestamp": datetime.now().isoformat(),
+            "text": "go to work by bus.",
+        }]
+
+        with patch(
+            "main.trigger_whisper",
+            new=AsyncMock(return_value=_result("RETRY: Say: I go to work by bus. Again.", advance=False)),
+        ):
+            await main._do_whisper(self.session, "manual")
+
+        self.assertEqual(self.session.practice_step, main.PracticeStep.FEEDBACK)
+        self.assertEqual(self.session.retry_count, 0)
+        self.assertEqual(self.session.current_challenge, "Say this slowly: I go to work by bus.")
 
     async def test_failed_llm_preserves_the_current_attempt(self) -> None:
         self.session = main.Session(_config())

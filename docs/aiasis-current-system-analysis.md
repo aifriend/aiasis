@@ -2,7 +2,7 @@
 
 > Original scope: design documents, runtime source, prompts, presets, tests, and aggregate local session-log metadata at commit `4182bd6`.
 >
-> Sections 1–11 are the initial analysis and diagnosis. Section 12 records the stabilization work and verified current state. No private transcript contents or credentials are included.
+> Sections 1–11 are the initial analysis and diagnosis. Section 12 records the first stabilization phase. Section 13 records the current coaching-quality improvements and verified state. No private transcript contents or credentials are included.
 
 ## 1. Executive Summary
 
@@ -422,3 +422,72 @@ After driver and echo failures were corrected, one valid 20-minute review produc
 - Offline audio buffering, diarization, production privacy controls, iOS behavior, and long-term product validation remain future work.
 
 The recovery and latency checkpoints now pass. Provider comparison can proceed subject to credential and subscription approval; controlled product validation and AirPods routing remain separate requirements.
+
+
+## 13. Coaching Quality and Interaction Improvements
+
+The next improvement phase focused on measurable coaching quality, natural interaction, provider evaluation, and reproducibility.
+
+### 13.1 Replay evaluation and behavior
+
+`src/evaluation.py` now replays full practice orchestration using versioned fixtures in `config/evaluations/practice_cases.json`. It supports deterministic mocked runs and opt-in live LLM evaluation while keeping TTS and playback mocked.
+
+The fixtures cover correct first attempts, incorrect attempts, correct and failed retries, retry exhaustion, malformed responses, code-switching, and empty model responses. Reports include expected and actual state, raw and spoken text, retry counts, token usage, TTS character counts, and latencies.
+
+The v4 baseline passed 2 of 8 desired behavior cases and failed the correct-first case. The v5 implementation passes all 8 mocked cases.
+
+### 13.2 Correct-first feedback and bounded retries
+
+- English now defaults to `prompts/v5.txt`; earlier prompts remain available for comparison.
+- `ADVANCE:` and `RETRY:` directives are supported in both feedback and assessment.
+- v5 requires an explicit directive. A missing directive returns an error without TTS and preserves the attempt rather than guessing a state transition.
+- Correct first attempts advance immediately instead of receiving a fabricated correction.
+- Assessment retry counts are tracked and included in the LLM payload.
+- After the configured retry limit, the application switches to a deterministic slowed version of the challenge and resets the retry count instead of looping indefinitely.
+- `max_retries` is configurable through CLI, JSON, presets, and the dashboard.
+
+A live v5 run passed all 6 applicable quality cases after excluding the two mock-only fault injections. It recorded 3,329 input tokens, 135 output tokens, and 430 TTS characters.
+
+### 13.3 Optional automatic end-of-turn feedback
+
+- `auto_eot` and `--auto-eot` enable feedback when Deepgram completes a turn.
+- Duplicate timestamps, active whispers, user/automatic pauses, and the challenge stage block triggering.
+- Practice speech-timer triggering is disabled when auto-EOT is enabled so the policies do not compete.
+- Manual triggering remains available and is still the default.
+
+A real automatic-EOT cycle produced two `eot` whispers without manual feedback keypresses. The incorrect attempt received correction feedback and the correct retry advanced. Trigger-to-playback times for those two results were approximately 4.04 and 3.35 seconds, and token usage was persisted.
+
+Auto-EOT remains unsafe for real use until input is proven echo-free; it is not enabled by default.
+
+### 13.4 Provider adapters and evaluation
+
+- OpenAI, Azure OpenAI, and Anthropic token usage can now be captured in whisper records and evaluation reports.
+- `tts_provider` supports `edge`, `azure`, and `cartesia`.
+- Edge behavior remains the default and unchanged.
+- Azure Speech uses the documented REST SSML endpoint with `AZURE_SPEECH_KEY` and `AZURE_SPEECH_REGION`.
+- Cartesia uses the documented PCM WebSocket protocol with `CARTESIA_API_KEY` and `CARTESIA_VOICE_ID`.
+- Provider credentials remain environment-only and are excluded from saved JSON.
+
+The adapters are mock-tested. Azure Speech and Cartesia have not been live-tested because their separate credentials were not supplied.
+
+`src/stt_evaluation.py` compares Deepgram models on identical synthetic speech using punctuation-normalized word error rate. On four English/code-switching test phrases, `flux-general-en` and `flux-general-multi` tied with mean WER 0.119. This small synthetic set does not justify switching models; consented real accented recordings are still needed.
+
+### 13.5 Reproducibility and test layout
+
+- All tests now live under `tests/`; `pytest.ini` discovers that directory only.
+- `tests/__init__.py` supports direct unittest discovery without importing the root configuration directory accidentally.
+- Both runners execute the same canonical suite: 80 tests pass via pytest and 80 via unittest.
+- `requirements.lock` records the known-good direct and transitive dependency versions, including the Python 3.13 audioop shim.
+- CI installs `requirements.txt` constrained by `requirements.lock` on Python 3.11, 3.12, and 3.13.
+- The lockfile resolves without changes in the verified Python 3.12 environment, and `pip check` passes.
+
+### 13.6 Remaining gates
+
+Completed implementation and automated/provider checks do not complete the product gates:
+
+- Three real-user 20-minute sessions across two contexts are still required.
+- AirPods routing and real-hardware echo behavior remain unvalidated.
+- Alternative LLM, Azure Speech, and Cartesia comparisons require authorized credentials and possibly subscriptions.
+- Automatic EOT needs a separate real-user comparison against manual triggering.
+- Interview practice and meeting mode require their own validation.
+- No real-user ratings are inferred from replay scores; replay measures behavior and provider compliance, not learner value.

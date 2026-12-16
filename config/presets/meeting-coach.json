@@ -24,6 +24,7 @@
     "connection_timeout": 15
   },
   "tts": {
+    "tts_provider": "edge",
     "voice": "en-US-GuyNeural",
     "rate": "-10%",
     "volume": "-20%",
@@ -33,11 +34,13 @@
     "coaching_mode": "meeting",
     "trigger_interval_min": 10,
     "coaching_max_words": 20,
+    "max_retries": 2,
     "buffer_max_age_min": 15,
     "timer_check_interval_sec": 5,
     "tail_context_entries": 3,
     "no_observation_text": "No notable observations.",
-    "debug_logs": false
+    "debug_logs": false,
+    "auto_eot": false
   },
   "prompt": {
     "file": "prompts/v1.txt"

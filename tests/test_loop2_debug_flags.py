@@ -1,7 +1,11 @@
 """Unit tests for debug log gating in Loop 2."""
 
+import sys
+from pathlib import Path
 import unittest
 from unittest.mock import AsyncMock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from config import Config
 from loop2 import trigger_whisper

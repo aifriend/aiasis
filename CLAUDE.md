@@ -25,7 +25,8 @@ prompts/
 ├── v1.txt           # Meeting coaching
 ├── v2.txt           # Original English coaching control
 ├── v3.txt           # Interview practice
-└── v4.txt           # English coaching with application-owned practice state
+├── v5.txt           # English coaching with application-owned practice state
+└── v5.txt           # English coaching with unified outcomes and bounded retries
 logs/                # Session logs with whisper ratings (gitignored)
 ```
 
@@ -70,7 +71,7 @@ If AirPods mic quality is poor (SCO codec), use Mac built-in mic for input and A
 
 ## System Prompt
 
-Prompt selection is mode-aware: English uses `prompts/v4.txt`, interview uses `prompts/v3.txt`, and meeting coaching uses `prompts/v1.txt`. Override with `--mode` and, when needed, `--prompt`. Do not infer orchestration from the prompt filename.
+Prompt selection is mode-aware: English uses `prompts/v5.txt`, interview uses `prompts/v3.txt`, and meeting coaching uses `prompts/v1.txt`. Override with `--mode` and, when needed, `--prompt`. Do not infer orchestration from the prompt filename.
 
 **Prompt rules** (from blueprint section 5):
 - Output must be speakable in <15 seconds
@@ -78,7 +79,9 @@ Prompt selection is mode-aware: English uses `prompts/v4.txt`, interview uses `p
 - No preamble, no pleasantries
 - Never repeat information from a previous whisper
 - Never interrupt with trivial observations
-- English practice uses application-owned challenge/feedback/assessment state and `ADVANCE:`/`RETRY:` assessment directives; directives are removed before TTS
+- English practice uses application-owned challenge/feedback/assessment state and `ADVANCE:`/`RETRY:` directives in both feedback and assessment; directives are removed before TTS
+- Correct first attempts advance immediately. Failed assessment retries are capped by `max_retries`, then the app switches to a slowed challenge.
+- Automatic end-of-turn feedback is opt-in via `auto_eot`/`--auto-eot`; keep it disabled until echo-free input is proven.
 
 ## Session Logging
 
@@ -106,7 +109,7 @@ Format: JSON lines (`logs/session-YYYY-MM-DD-HHMMSS-<id>.jsonl`)
 ## Testing
 
 - Use built-in `unittest` for deterministic regressions; mock provider APIs and playback.
-- Run `python -m unittest discover -s src -p 'test_*.py' -v` after each change batch.
+- Run `python -m unittest discover -s tests -t . -p 'test_*.py' -v` after each change batch.
 - Real API, microphone, AirPods, and long-session checks remain mandatory and cannot be inferred from unit tests.
 - Minimum valid product test session: 20 minutes of conversation.
 - Minimum sessions before evaluation: 3 across 2+ contexts.
@@ -116,7 +119,7 @@ Format: JSON lines (`logs/session-YYYY-MM-DD-HHMMSS-<id>.jsonl`)
 
 ```bash
 # Install dependencies
-pip install -r requirements.txt
+pip install -r requirements.txt -c requirements.lock
 
 # List audio devices
 python -m sounddevice
@@ -125,10 +128,10 @@ python -m sounddevice
 python src/main.py
 
 # Run with specific devices and prompt
-python src/main.py --input-device 2 --output-device 4 --mode english --prompt prompts/v4.txt
+python src/main.py --input-device 2 --output-device 4 --mode english --prompt prompts/v5.txt
 
 # Run automated tests
-python -m unittest discover -s src -p 'test_*.py' -v
+python -m unittest discover -s tests -t . -p 'test_*.py' -v
 
 # Run with custom trigger interval (minutes)
 python src/main.py --interval 5

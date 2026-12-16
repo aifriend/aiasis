@@ -28,7 +28,7 @@ This repository is a **product-validation proof of concept**, not a production s
 
 - **Loop 1 — Listen:** microphone capture → Silero VAD → Deepgram Flux streaming STT → transcript buffer.
 - **Loop 2 — Coach:** timer/manual trigger → LLM response → TTS playback through an output device such as AirPods.
-- **Coaching modes:** English practice (`prompts/v4.txt`), interview practice (`prompts/v3.txt`), and meeting coaching (`prompts/v1.txt`).
+- **Coaching modes:** English practice (`prompts/v5.txt`), interview practice (`prompts/v3.txt`), and meeting coaching (`prompts/v1.txt`).
 - **Persistent logs:** immediate JSONL lifecycle/provider events, stage timings, raw and spoken responses, and explicit spoken/error/no-observation outcomes.
 - **Reliability:** Deepgram reconnection, bounded trailing silence, provider timeouts, independent pause ownership, cancellation, and clean task shutdown.
 
@@ -48,7 +48,7 @@ python3.12 -m venv .venv
 source .venv/bin/activate
 
 # 2) Install dependencies
-pip install -r requirements.txt
+pip install -r requirements.txt -c requirements.lock
 
 # 3) Configure credentials
 export DEEPGRAM_API_KEY="..."
@@ -117,12 +117,15 @@ python src/main.py \
 | Flag | Default | Meaning |
 |---|---|---|
 | `--mode` | `english` | `english`, `interview`, or `meeting`; controls orchestration independently of the prompt |
-| `--prompt` | Mode-specific | `prompts/v4.txt` for English, `v3.txt` for interview, `v1.txt` for meeting |
+| `--prompt` | Mode-specific | `prompts/v5.txt` for English, `v3.txt` for interview, `v1.txt` for meeting |
 | `--interval` | 10 | Auto-trigger after N minutes of accumulated speech |
 | `--max-words` | 80 (≥5 required) | Hard cap for spoken coaching |
+| `--max-retries` | 2 | Switch to a slowed challenge after this many failed assessment retries |
+| `--auto-eot` | Off | Trigger practice feedback at end of turn; requires echo-free input |
 | `--debug-logs` | Off | Include full transcript payloads and verbose event output |
 | `--llm-provider` | Environment | Override `LLM_PROVIDER` |
 | `--llm-model` | Environment | Override `LLM_MODEL` |
+| `--tts-provider` | `edge` | `edge`, `azure`, or `cartesia`; alternative providers require separate credentials |
 
 ## Keyboard controls
 
@@ -152,14 +155,38 @@ Post-playback ratings update the existing whisper record and refresh the summary
 
 ```bash
 source .venv/bin/activate
-python -m unittest discover -s src -p 'test_*.py' -v
+python -m unittest discover -s tests -t . -p 'test_*.py' -v
 python -m pip check
 
-# Equivalent pytest discovery for the src/ and tests/ suites
+# Equivalent discovery for the canonical tests/ suite
 python -m pytest -q
 ```
 
 Provider APIs and playback are mocked in unit tests. Real microphone, AirPods, long-session, and product-quality validation remain separate checkpoints.
+
+## Replay and provider evaluation
+
+Run deterministic practice fixtures without external calls:
+
+```bash
+python src/evaluation.py --output logs/evaluation.json
+```
+
+Evaluate the current prompt against the configured live LLM (TTS and playback remain mocked):
+
+```bash
+python src/evaluation.py --live --output logs/evaluation-live.json
+```
+
+Compare Deepgram English and multilingual models on identical synthetic speech:
+
+```bash
+python src/stt_evaluation.py \
+  --models flux-general-en flux-general-multi \
+  --output logs/stt-evaluation.json
+```
+
+Reports include state outcomes, retry behavior, raw and spoken text, token usage, latency, and word error rate. Logs are gitignored and must be treated as sensitive data.
 
 ## Security and privacy
 
