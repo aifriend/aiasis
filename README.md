@@ -155,6 +155,7 @@ Post-playback ratings update the existing whisper record and refresh the summary
 
 ```bash
 source .venv/bin/activate
+pip install -r requirements-dev.txt -c requirements.lock
 python -m unittest discover -s tests -t . -p 'test_*.py' -v
 python -m pip check
 

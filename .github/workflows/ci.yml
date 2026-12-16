@@ -30,6 +30,6 @@ jobs:
       - name: Install deps (CPU torch)
         run: |
           uv venv -p ${{ matrix.python-version }} .venv
-          uv pip install -p .venv/bin/python --torch-backend=cpu -r requirements.txt -c requirements.lock
+          uv pip install -p .venv/bin/python --torch-backend=cpu -r requirements-dev.txt -c requirements.lock
       - name: Run unit tests
         run: .venv/bin/python -m pytest -q

@@ -478,7 +478,7 @@ The adapters are mock-tested. Azure Speech and Cartesia have not been live-teste
 - `tests/__init__.py` supports direct unittest discovery without importing the root configuration directory accidentally.
 - Both runners execute the same canonical suite: 80 tests pass via pytest and 80 via unittest.
 - `requirements.lock` records the known-good direct and transitive dependency versions, including the Python 3.13 audioop shim.
-- CI installs `requirements.txt` constrained by `requirements.lock` on Python 3.11, 3.12, and 3.13.
+- CI installs `requirements-dev.txt` constrained by the universal `requirements.lock` on Python 3.11, 3.12, and 3.13.
 - The lockfile resolves without changes in the verified Python 3.12 environment, and `pip check` passes.
 
 ### 13.6 Remaining gates
